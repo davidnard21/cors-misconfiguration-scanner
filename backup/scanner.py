@@ -3,6 +3,7 @@ import os
 import re
 import json
 import logging
+import ipaddress
 import requests
 from urllib.parse import urlparse
 
@@ -46,7 +47,23 @@ def check_user_url(url):
     
     print("URL is valid") # testing print (remove later)
     
-def send_request(url, corsHeaders):
+def probe_origins(url):
+    # Return independent attacker-origin probes for the target hostname.
+    hostname = urlparse(url).hostname
+    origins = ["http://evil.com", "https://evil.com", "null"]
+    try:
+        ipaddress.ip_address(hostname)
+        hostname = None  # IP addresses cannot be used as DNS suffixes here.
+    except ValueError:
+        pass
+    if hostname:
+        # These test common suffix/prefix allowlist mistakes. The subdomain
+        # probe is only exploitable if an attacker can control that subdomain.
+        origins.extend([f"https://{hostname}.evil.com", f"https://evil.{hostname}"])
+    return origins
+
+
+def send_request(url, corsHeaders, origin):
     # send a request to the url and get the response
     # the information returned from the reponse will be used to analyze the CORS config
     
@@ -55,7 +72,7 @@ def send_request(url, corsHeaders):
     
     # create custom origin header for testing
     
-    evilOriginHeader = {"Origin":"http://evil.com"}
+    evilOriginHeader = {"Origin": origin}
     
     functionResponse = requests.get(url, headers=evilOriginHeader)
     
@@ -87,7 +104,7 @@ def send_request(url, corsHeaders):
     # return the relevant headers for analysis function
     return corsHeaders
     
-def analyze_repsonse(tarURL, corsHeaders):
+def analyze_repsonse(tarURL, corsHeaders, origin):
     # analyze the response headers for CORS misconfigurations
     # take the repsonse from the previous function and analyze it here
     
@@ -95,6 +112,7 @@ def analyze_repsonse(tarURL, corsHeaders):
     
     results()
     
+    print(f"{'Test Origin':<25}: " + origin)
     print(f"{'Allow Origin':<25}: " + corsHeaders["allowOrigin"])
     print(f"{'Allow Credentials':<25}: " + corsHeaders["allowCreds"])
     print(f"{'Allow Methods':<25}: " + corsHeaders["allowMethods"])
@@ -105,12 +123,12 @@ def analyze_repsonse(tarURL, corsHeaders):
     # print the juice
     # make sure they know about the deadly combos
     
-    if corsHeaders["allowOrigin"] == "http://evil.com" and corsHeaders["allowCreds"] == "true":
+    if corsHeaders["allowOrigin"] == origin and origin != "null" and corsHeaders["allowCreds"] == "true":
         littleSpacer()
         print(f"{'Allow Origin':<25}: " + corsHeaders["allowOrigin"])
         print(f"{'Allow Credentials':<25}: " + corsHeaders["allowCreds"])
-        print(f"{'Verdict':<25}: " + "CRITICAL [!!!]")
-    if corsHeaders["allowOrigin"] == "null" and corsHeaders["allowCreds"] == "true":
+        print(f"{'Verdict':<25}: " + "CRITICAL [!!!] (if the origin is attacker-controlled)")
+    if corsHeaders["allowOrigin"] == origin == "null" and corsHeaders["allowCreds"] == "true":
         littleSpacer()
         print(f"{'Allow Origin':<25}: " + corsHeaders["allowOrigin"])
         print(f"{'Allow Credentials':<25}: " + corsHeaders["allowCreds"])
@@ -120,31 +138,24 @@ def analyze_repsonse(tarURL, corsHeaders):
         print(f"{'Allow Origin':<25}: " + corsHeaders["allowOrigin"])
         print(f"{'Allow Credentials':<25}: " + corsHeaders["allowCreds"])
         print(f"{'Verdict':<25}: " + "MEDIUM [!]")
-    if corsHeaders["allowOrigin"] == "http://evil.com" and corsHeaders["allowCreds"] == "false":
+    if corsHeaders["allowOrigin"] == origin and origin != "null" and corsHeaders["allowCreds"] != "true":
         littleSpacer()
         print(f"{'Allow Origin':<25}: " + corsHeaders["allowOrigin"])
         print(f"{'Allow Credentials':<25}: " + corsHeaders["allowCreds"])
         print(f"{'Verdict':<25}: " + "MEDIUM [!]")
-    if corsHeaders["allowOrigin"] == "*" and corsHeaders["allowCreds"] == "false":
+    if corsHeaders["allowOrigin"] == "*" and corsHeaders["allowCreds"] != "true":
         littleSpacer()
         print(f"{'Allow Origin':<25}: " + corsHeaders["allowOrigin"])
         print(f"{'Allow Credentials':<25}: " + corsHeaders["allowCreds"])
         print(f"{'Verdict':<25}: " + "LOW")
-    if corsHeaders["allowOrigin"] == "null" and corsHeaders["allowCreds"] == "false":
+    if corsHeaders["allowOrigin"] == origin == "null" and corsHeaders["allowCreds"] != "true":
         littleSpacer()
         print(f"{'Allow Origin':<25}: " + corsHeaders["allowOrigin"])
         print(f"{'Allow Credentials':<25}: " + corsHeaders["allowCreds"])
         print(f"{'Verdict':<25}: " + "LOW")
-    if corsHeaders["allowOrigin"] == tarURL and corsHeaders["allowCreds"] == "true":
+    if corsHeaders["allowOrigin"] not in (origin, "*"):
         littleSpacer()
-        print(f"{'Allow Origin':<25}: " + corsHeaders["allowOrigin"])
-        print(f"{'Allow Credentials':<25}: " + corsHeaders["allowCreds"])
-        print(f"{'Verdict':<25}: " + "SAFE")
-    if corsHeaders["allowOrigin"] == "N/A" and corsHeaders["allowCreds"] == "N/A":
-        littleSpacer()
-        print(f"{'Allow Origin':<25}: " + corsHeaders["allowOrigin"])
-        print(f"{'Allow Credentials':<25}: " + corsHeaders["allowCreds"])
-        print(f"{'Verdict':<25}: " + "SAFE")
+        print(f"{'Verdict':<25}: Origin not allowed by this response")
 
 def main():
     # define main dictionary to handle lons of variables
@@ -168,11 +179,11 @@ def main():
     # check user url validity
     check_user_url(tarURL)
     
-    # send request
-    send_request(tarURL, corsHeaders)
-    
-    # analyze response
-    analyze_repsonse(tarURL, corsHeaders)
+    # Assess each origin independently; one rejected origin does not prove safety.
+    print("Note: the target-subdomain probe is exploitable only if an attacker controls it.")
+    for origin in probe_origins(tarURL):
+        send_request(tarURL, corsHeaders, origin)
+        analyze_repsonse(tarURL, corsHeaders, origin)
     
     # when we recieve the response from the GET request, it comes in the form of a dictionary
     # each key in the dictionary has a "definition" linked to it, I am not sure that is the correct term
